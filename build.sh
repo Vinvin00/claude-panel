@@ -36,7 +36,9 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </dict></plist>
 EOF
 
-codesign --force --deep --sign - "$APP"
+# a real certificate keeps the Accessibility permission across rebuilds; ad-hoc ("-") loses it every time
+ID="$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')"
+codesign --force --deep --sign "${ID:--}" "$APP"
 # tell macOS about the new bundle so Spotlight and the Dock pick it up
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true
 mdimport "$APP" 2>/dev/null || true

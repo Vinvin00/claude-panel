@@ -35,7 +35,8 @@ New Claude sessions show up straight away. Sessions that were already open appea
 
 ## Good to know
 
-- When Claude asks you something, it waits up to 5 minutes for your answer in the panel. While it waits, the Claude window can't take your reply, so if you'd rather answer there, click "Answer in app" in the panel first.
+- A reply you send after Claude finishes is typed into that session for you, so Claude reads it as your own message. In the desktop app this needs Claude Panel switched on in System Settings > Privacy & Security > Accessibility (macOS asks the first time; rebuilding the app can reset it). If it can't be sure the right session is in front, it types nothing and leaves your reply on the clipboard. In a terminal this works with Apple's Terminal only.
+- For permission prompts and Claude's multiple-choice questions, Claude waits for the panel (up to 10 and 5 minutes). Click "Answer in app" to answer in Claude instead.
 - The usage rings come from Claude Code's status line, which only runs in the terminal. So an account's ring fills in once you've used Claude in a terminal on that account, and it hides itself when the number gets old. The desktop app keeps its own numbers to itself.
 - Extra accounts each get their own Claude window. When you sign in to one, use "Continue with email" and type the code into that window. Google sign-in tends to open your main Claude window instead.
 - If the panel ever goes missing, open **Claude Panel** from Spotlight (⌘-Space). It slides out and stays for a few seconds. If it freezes, the next message you send to Claude restarts it. A panel you quit on purpose stays quit.

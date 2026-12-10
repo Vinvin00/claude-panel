@@ -188,9 +188,98 @@ final class Store: ObservableObject {
     }
 
     func answer(_ r: Request, _ choice: String) {
+        if r.kind == "reply" { return reply(r, choice) }  // no hook is waiting on these
         let url = base.appendingPathComponent("requests/\(r.rid).answer")
         try? choice.write(to: url, atomically: true, encoding: .utf8)
         requests[r.session] = nil
+    }
+
+    private var sending: Set<String> = []
+
+    /// Type a reply into the session, so Claude gets it as the user's own message.
+    func reply(_ r: Request, _ text: String) {
+        let file = base.appendingPathComponent("requests/\(r.rid).json")
+        if text == "__app__" {
+            try? FileManager.default.removeItem(at: file)
+            requests[r.session] = nil
+            return
+        }
+        guard let s = sessions.first(where: { $0.id == r.session }), sending.insert(r.session).inserted else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        // the reply box may hold the keyboard: give it back before typing elsewhere
+        if let w = NSApp.keyWindow { w.orderOut(nil); w.orderFrontRegardless() }
+        if s.desktopId != nil { typeInApp(s) } else { typeInTerminal(s, text) }
+        // the UserPromptSubmit hook deletes the request: if it is still there, nothing arrived
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self else { return }
+            self.sending.remove(r.session)
+            if FileManager.default.fileExists(atPath: file.path) { self.notSent(s) }
+        }
+    }
+
+    func notSent(_ s: Session) {
+        let why = s.desktopId != nil && !AXIsProcessTrusted()
+            ? "Allow Claude Panel in Settings > Privacy > Accessibility." : "Paste it in the session."
+        toast = Toast(name: s.name, secs: 0, result: "Not sent, reply copied. " + why)
+        let t = toast
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            if self?.toast == t { self?.toast = nil }
+        }
+        onChange?()
+    }
+
+    func typeInApp(_ s: Session) {
+        openInApp(s)
+        // asks for the permission the first time
+        let ask = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        // other accounts have their own window and no link to one session: leave those to the user
+        let trusted = AXIsProcessTrustedWithOptions(ask)
+        note("reply \(s.id.prefix(8)): trusted=\(trusted) profile=\(s.profile ?? "Claude")")
+        guard trusted, (s.profile ?? "Claude") == "Claude", let id = s.desktopId else { return }
+        // never type unless Claude is in front and showing this very session
+        func ready() -> Bool {
+            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none"
+            return front == "com.anthropic.claudefordesktop" && focusedDesktopSession() == id
+        }
+        // look every 0.1s instead of waiting a fixed time; give up after about 3s
+        func attempt(_ left: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                guard ready() else {
+                    if left > 0 { attempt(left - 1) } else { note("  gave up: Claude not in front on that session") }
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {  // let the message box take focus
+                    guard ready() else { return }
+                    key(9, .maskCommand)  // cmd-V
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                        if ready() { key(36); note("  sent") }  // return
+                    }
+                }
+            }
+        }
+        attempt(30)
+    }
+
+    func typeInTerminal(_ s: Session, _ text: String) {
+        guard let tty = s.tty, !tty.isEmpty, tty != "??" else { return }
+        let t = text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        DispatchQueue.global().async {
+            // the second, empty "do script" is the return: the first one can arrive as a paste
+            osa("""
+            tell application "Terminal"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if tty of t is "/dev/\(tty)" then
+                            do script "\(t)" in t
+                            delay 0.4
+                            do script "" in t
+                        end if
+                    end repeat
+                end repeat
+            end tell
+            """)
+        }
     }
 
     // Bring the session's window forward: the desktop app by its session link, a terminal by its tab.
@@ -1080,6 +1169,46 @@ func run(_ tool: String, _ args: [String]) -> String {
     let data = out.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     return String(data: data, encoding: .utf8) ?? ""
+}
+
+/// One line per step of a typed reply, to see where one got stuck. Never the reply itself.
+func note(_ line: String) {
+    let url = base.appendingPathComponent("panel.log")
+    if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+    guard let h = try? FileHandle(forWritingTo: url) else { return }
+    defer { try? h.close() }
+    _ = try? h.seekToEnd()
+    try? h.write(contentsOf: Data("\(Date().ISO8601Format()) \(line)\n".utf8))
+}
+
+/// The desktop session the main Claude app is showing: the one it focused last.
+func focusedDesktopSession() -> String? {
+    let root = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
+    var files: [(changed: Double, url: URL)] = []
+    for case let f as URL in FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey]) ?? .init()
+        where f.lastPathComponent.hasPrefix("local_") && f.pathExtension == "json" {
+        let m = (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        files.append((m?.timeIntervalSince1970 ?? 0, f))
+    }
+    var best: (at: Double, id: String)?
+    // newest first: a file saved before the best focus time (ms) cannot hold a later one
+    for f in files.sorted(by: { $0.changed > $1.changed }) {
+        if let b = best, (f.changed + 5) * 1000 < b.at { break }
+        if let d = try? Data(contentsOf: f.url), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let at = o["lastFocusedAt"] as? Double, let id = o["sessionId"] as? String, at > best?.at ?? 0 {
+            best = (at, id)
+        }
+    }
+    return best?.id
+}
+
+func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
+    for down in [true, false] {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+        e?.flags = flags
+        e?.post(tap: .cghidEventTap)
+    }
 }
 
 @discardableResult

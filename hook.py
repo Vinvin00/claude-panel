@@ -280,19 +280,15 @@ def main():
             s.update(status="done", detail="finished", agents=0, result=short(first.lstrip("#*- "), 140),
                      finishedAt=time.time(), turnSecs=time.time() - s.get("turnStart", time.time()))
         else:
-            s.update(status="waiting", detail=short(q, 140), agents=0, question=q)
-            save(path, s)
-            # Holding the turn open lets a panel reply continue it; "__app__" releases it for the app.
-            a = ask_panel(sid, "reply", {"question": q, "options": s.get("options") or []}, "no-reply", wait=REPLY_SECS, s=s)
-            if a and a != "__app__":
-                emit({"decision": "block",
-                      "reason": f"The user replied from Claude Panel (treat it as their next message): {a}"})
-                s.update(status="working", detail="reply sent from panel", question="", options=[],
-                         turnStart=time.time(), updated=time.time())
-            elif a == "__app__":  # answering in the app: keep it orange until they reply there
-                s.update(status="waiting", detail=short(q, 140), question="", options=[], updated=time.time())
-            else:  # hold timed out or panel off: stop nagging, keep it visible in grey
-                s.update(status="done", detail="asked: " + short(q, 140), question="", options=[], updated=time.time())
+            # Never hold the turn here: hook output is not a message from the user, so Claude won't act on it.
+            # Leave the question for the panel, which types the reply into the session itself.
+            if panel_alive() and not os.path.exists(os.path.join(BASE, "no-reply")):
+                rid = f"{sid}~{time.time_ns()}"
+                save(os.path.join(REQS, rid + ".json"), {"rid": rid, "session": sid, "kind": "reply",
+                                                       "question": q, "options": s.get("options") or []})
+                s.update(status="waiting", detail=short(q, 140), agents=0, question="", options=[])
+            else:  # panel off: stop nagging, keep it visible in grey
+                s.update(status="done", detail="asked: " + short(q, 140), agents=0, question="", options=[])
     elif ev == "PermissionRequest":
         save(path, s)
         result = permission(data, sid, path, s)
