@@ -50,6 +50,11 @@ New Claude sessions show up straight away. Sessions that were already open appea
 
 Then delete `~/Applications/Claude Panel.app`.
 
+## Troubleshooting
+
+- If a hook fails, the error is appended to `~/.claude-panel/hook-errors.log`. The hook still exits 0, so Claude keeps running.
+- If the panel goes missing, freezes, or desktop replies need Accessibility, see the notes in [Good to know](#good-to-know).
+
 ## License
 
 MIT. Do what you like with it.
